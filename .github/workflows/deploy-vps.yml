@@ -1,0 +1,82 @@
+name: Deploy archive-gate to VPS
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "main" ]
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up SSH
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.ssh"
+          printf '%s\n' "${{ secrets.VPS_DEPLOY_KEY }}" > "$HOME/.ssh/deploy_key"
+          chmod 600 "$HOME/.ssh/deploy_key"
+          ssh-keyscan vps-4b80346f.vps.ovh.us >> "$HOME/.ssh/known_hosts"
+
+      - name: Set up PHP + Composer
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+
+      - name: Install Composer dependencies
+        run: composer install --no-dev --optimize-autoloader
+
+      - name: Render identity secrets file
+        shell: bash
+        env:
+          SINGLE_AUTH_DB_HOST: ${{ secrets.SINGLE_AUTH_DB_HOST }}
+          SINGLE_AUTH_DB_PORT: ${{ secrets.SINGLE_AUTH_DB_PORT }}
+          SINGLE_AUTH_DB_NAME: ${{ secrets.SINGLE_AUTH_DB_NAME }}
+          SINGLE_AUTH_DB_USER: ${{ secrets.SINGLE_AUTH_DB_USER }}
+          SINGLE_AUTH_DB_PASS: ${{ secrets.SINGLE_AUTH_DB_PASS }}
+          SINGLE_AUTH_CA_CERT: ${{ secrets.SINGLE_AUTH_CA_CERT }}
+        run: |
+          set -euo pipefail
+          : "${SINGLE_AUTH_DB_HOST:?}" "${SINGLE_AUTH_DB_PORT:?}" "${SINGLE_AUTH_DB_NAME:?}" "${SINGLE_AUTH_DB_USER:?}" "${SINGLE_AUTH_DB_PASS:?}" "${SINGLE_AUTH_CA_CERT:?}"
+          command -v envsubst >/dev/null || (sudo apt-get update && sudo apt-get install -y gettext-base)
+          mkdir -p /tmp/archive-gate-secrets
+
+          SINGLE_AUTH_DB_HOST_B64="$(printf '%s' "$SINGLE_AUTH_DB_HOST" | base64 -w0)"
+          SINGLE_AUTH_DB_PORT_B64="$(printf '%s' "$SINGLE_AUTH_DB_PORT" | base64 -w0)"
+          SINGLE_AUTH_DB_NAME_B64="$(printf '%s' "$SINGLE_AUTH_DB_NAME" | base64 -w0)"
+          SINGLE_AUTH_DB_USER_B64="$(printf '%s' "$SINGLE_AUTH_DB_USER" | base64 -w0)"
+          SINGLE_AUTH_DB_PASS_B64="$(printf '%s' "$SINGLE_AUTH_DB_PASS" | base64 -w0)"
+          export SINGLE_AUTH_DB_HOST_B64 SINGLE_AUTH_DB_PORT_B64 SINGLE_AUTH_DB_NAME_B64
+          export SINGLE_AUTH_DB_USER_B64 SINGLE_AUTH_DB_PASS_B64
+          envsubst '$SINGLE_AUTH_DB_HOST_B64 $SINGLE_AUTH_DB_PORT_B64 $SINGLE_AUTH_DB_NAME_B64 $SINGLE_AUTH_DB_USER_B64 $SINGLE_AUTH_DB_PASS_B64' \
+            < deploy/secrets/identity-db-config.php.template > /tmp/archive-gate-secrets/identity-db-config.php
+
+          printf '%s\n' "$SINGLE_AUTH_CA_CERT" > /tmp/archive-gate-secrets/single-auth-ca.pem
+
+      - name: Ship secrets via rsync
+        shell: bash
+        run: |
+          set -euo pipefail
+          rsync -avz --delete --chmod=D2750,F640 \
+            -e "ssh -i $HOME/.ssh/deploy_key -o IdentitiesOnly=yes" \
+            /tmp/archive-gate-secrets/ \
+            archive-gate-deploy@vps-4b80346f.vps.ovh.us:secrets/
+
+      - name: Deploy code via rsync
+        shell: bash
+        run: |
+          set -euo pipefail
+          rsync -avz --delete \
+            -e "ssh -i $HOME/.ssh/deploy_key -o IdentitiesOnly=yes" \
+            htdocs/ \
+            archive-gate-deploy@vps-4b80346f.vps.ovh.us:htdocs/
+
+      - name: Verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Real public domain through Cloudflare, NOT --resolve -- this
+          # runner cannot reach the VPS's firewalled IP directly.
+          curl -sf https://login.marktuttle.dev/healthz.php | grep -q OK && echo "Deploy verified: healthz OK"

@@ -9,10 +9,12 @@
 
 $isRemote = (getenv('APP_ENV') ?: 'local') === 'production';
 
-$need = function (string $key) {
-    $value = getenv($key);
+$secretsFile = __DIR__ . '/../../secrets/identity-db-config.php';
+$secrets = is_file($secretsFile) ? require $secretsFile : [];
+$need = function (string $key) use ($secrets) {
+    $value = getenv($key) ?: ($secrets[$key] ?? null);
     if ($value === null || $value === '') {
-        throw new RuntimeException("Missing required identity config: $key (set in .env or via the deploy workflow's secrets)");
+        throw new RuntimeException("Missing required identity config: $key");
     }
     return $value;
 };
