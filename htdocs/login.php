@@ -1,7 +1,19 @@
 <?php
-require_once __DIR__ . '/lib/auth.php';
-
-start_session();
+// Fail CLOSED here too -- this is a PUBLIC page. An unhandled fatal
+// (e.g. the identity DB being unreachable) would otherwise render a
+// raw PHP stack trace exposing the DB host/name to any visitor during
+// exactly the kind of incident when that's least wanted (password
+// values are redacted by PHP 8.4's #[\SensitiveParameter], so this
+// isn't a credential leak, but it's still real information disclosure).
+try {
+    require_once __DIR__ . '/lib/auth.php';
+    start_session();
+} catch (Throwable $e) {
+    http_response_code(503);
+    header('Content-Type: text/plain');
+    echo 'Archive temporarily unavailable (identity service unreachable).';
+    exit;
+}
 
 // If already logged in and a `return` URL was given, go straight there
 // instead of showing the form again.
